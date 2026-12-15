@@ -25,6 +25,8 @@ a calendar.
 - **Copying blocks.** *Duplicate* copies a block to other days or tabs. The *eyedropper* applies
   another block's actions and conditions to the selected one and groups the two.
 - **Entity filter.** Show only the blocks that set the entities you pick.
+- **Undo and history.** Undo and redo any change to the schedule, or go back to an earlier
+  point in the history of changes, which lists when and who made each one.
 - **Exposed entities.** A master switch, a switch per tab, and a binary sensor per tab, for use in
   automations and dashboards.
 - **Activity entries.** Everything Punch Clock sets, and any problem it runs into, shows in Home
@@ -171,10 +173,28 @@ changed*). Problems read like *Hall: Punch Clock had a problem: …*. For automa
 also fires `punch_clock_applied` and `punch_clock_problem` events; see
 [docs/semantics.md](docs/semantics.md#activity-view-and-events).
 
+### Undo and history
+
+The undo arrow in the toolbar undoes the last change to the schedule, and the redo arrow puts it
+back. Point at them to see what they'll undo or redo. Ctrl+Z undoes, and Ctrl+Shift+Z or Ctrl+Y
+redoes (⌘ on a Mac), except while you're typing in a field. After you delete a block or a tab, the
+message at the bottom of the screen has an **Undo** button too.
+
+The clock icon opens **History**: the last 50 changes, newest first, with when and who made each
+one. Undoing an older change also undoes the ones made after it. On a phone, open History from
+the settings. The history is kept when Home Assistant restarts.
+
+Undo covers everything you change in Punch Clock: blocks, tabs, default values, conditions and
+settings. Turning Punch Clock's switches on or off from Home Assistant, such as in an automation
+or on a dashboard, isn't recorded, and undoing an earlier change leaves those switches as they
+are. If the block editor has unsaved changes, undo asks before discarding them. The details are in
+[docs/semantics.md](docs/semantics.md#undo-history).
+
 ### Settings
 
 The gear icon opens the settings: first day of the week; units (Celsius or Fahrenheit for
-scheduled temperatures, and a 12- or 24-hour clock); hour height; and a list of recent problems.
+scheduled temperatures, and a 12- or 24-hour clock); hour height; a list of recent problems; and
+the history of changes.
 Scheduled temperatures are stored in the unit you choose and converted to Home Assistant's unit
 when they're set. Changing the unit converts the temperatures already in your schedules.
 

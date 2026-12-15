@@ -346,6 +346,10 @@ export class PcSettingsDialog extends LitElement {
 
         <h3>Troubleshooting</h3>
         <div class="row">
+          <button class="btn" @click=${() => this.fire("show-history")}>History of changes</button>
+          <span class="muted hint">The recent changes to the schedule, which you can undo.</span>
+        </div>
+        <div class="row">
           <button class="btn" @click=${() => this.fire("reapply")}>Apply schedule now</button>
           <span class="muted hint"
             >Sets every scheduled value that an entity doesn't currently have.</span

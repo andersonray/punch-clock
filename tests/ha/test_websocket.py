@@ -9,32 +9,7 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.punch_clock.const import DOMAIN
 
-from helpers import setup_integration
-
-
-class Client:
-    """Small wrapper: send a command, return the result or raise with the error."""
-
-    def __init__(self, ws: Any) -> None:
-        self.ws = ws
-        self.events: list[dict[str, Any]] = []
-
-    async def call(self, type_: str, **payload: Any) -> Any:
-        """Send a command and return its result; pushed events are collected in `events`."""
-        await self.ws.send_json_auto_id({"type": f"punch_clock/{type_}", **payload})
-        msg = await self.ws.receive_json()
-        while msg["type"] == "event":
-            self.events.append(msg["event"])
-            msg = await self.ws.receive_json()
-        if not msg["success"]:
-            raise CommandError(msg["error"]["code"], msg["error"]["message"])
-        return msg["result"]
-
-
-class CommandError(Exception):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
+from helpers import Client, CommandError, receive_events, setup_integration
 
 
 @pytest.fixture
@@ -189,25 +164,19 @@ async def test_invalid_block_is_rejected_atomically(client: Client) -> None:
     assert (await client.call("config/get"))["blocks"] == []
 
 
-async def receive_events(client: Client, count: int) -> list[dict[str, Any]]:
-    while len(client.events) < count:
-        msg = await client.ws.receive_json()
-        assert msg["type"] == "event"
-        client.events.append(msg["event"])
-    events, client.events = client.events[:count], client.events[count:]
-    return events
-
-
 async def test_subscribe(client: Client, hass: HomeAssistant) -> None:
     await client.call("subscribe")
-    initial = {e["kind"]: e for e in await receive_events(client, 2)}
+    initial = {e["kind"]: e for e in await receive_events(client, 3)}
     assert initial["config"]["config"]["tabs"][0]["name"] == "Schedule"
     assert initial["status"]["status"]["started"] is True
+    assert initial["history"]["history"] == {"undo": [], "redo": []}
 
     await client.call("settings/update", changes={"week_start": 1})
-    pushed = {e["kind"]: e for e in await receive_events(client, 2)}
+    pushed = {e["kind"]: e for e in await receive_events(client, 3)}
     assert pushed["config"]["config"]["settings"]["week_start"] == 1
     assert "status" in pushed
+    [change] = pushed["history"]["history"]["undo"]
+    assert change["label"] == "Changed settings: first day of the week"
 
 
 async def test_conditions_evaluate(client: Client, hass: HomeAssistant) -> None:

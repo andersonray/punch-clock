@@ -261,6 +261,42 @@ Each item of `sources` has `kind` (`block` or `default`), `tab_id`, `tab`, `bloc
 `periodic` (the 15-minute safety tick), `condition`, `config`, `enabled`, `startup`,
 `available` or `core_config`.
 
+## Undo history
+
+Punch Clock records the changes made to the schedule so they can be undone and redone
+(`logic/history.py`).
+
+- **What's recorded.** Each command of the WebSocket API that changes the schedule (everything
+  the panel does, including turning a tab or scheduling on or off there) is one entry, with a
+  plain-language label such as `Deleted block "Morning"`, the time and the user's name. A
+  command that changes nothing isn't recorded.
+- **What isn't.** Turning the master switch or a tab's switch on or off from Home Assistant
+  (a dashboard, an automation, a voice assistant), so undo never fights an automation; and
+  following an entity ID change (below).
+- **How much.** The newest 50 entries, kept across restarts in `.storage/punch_clock.history`.
+  A stored history that isn't valid is discarded, with a warning in the log. Making a change
+  after undoing drops the undone entries, which can no longer be redone.
+- **Undo and redo.** Undo reverts the newest applied entry, or every applied entry back to and
+  including a chosen one. Redo reapplies the next undone entry, or every one up to and
+  including a chosen one. Each undo or redo is one new revision of the schedule, which the
+  engine evaluates like any other edit.
+- **Field by field.** An entry keeps the tabs, blocks and settings that the change touched, as
+  they were before and after it. Undoing sets each field that the change touched back to its
+  earlier value and leaves the other fields as they are now. So if an automation turns a tab
+  off after you rename it, undoing the rename leaves the tab off. Redo works the same way in
+  the other direction.
+- **Deleted tabs and blocks** come back with their IDs and in their original order, and a
+  tab's switch and binary sensor are created again (with default entity IDs: changes made to
+  the deleted entities in Home Assistant are gone). The block counter never goes back, so new
+  blocks never reuse a number.
+- **Temperature unit.** Changing the unit is one entry that includes every converted
+  temperature, so undoing it restores the unit and the exact earlier values.
+- **Conflicts.** If the result of an undo or redo wouldn't be a valid schedule (a block in a
+  tab that no longer exists, no tabs at all, or more than the limits), nothing changes and the
+  command fails.
+- **Entity ID changes.** When an entity's ID changes, the history follows it just as the
+  schedule does, so undoing never brings back the old ID.
+
 ## Entities
 
 | Entity | Meaning |

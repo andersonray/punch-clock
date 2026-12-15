@@ -53,8 +53,10 @@ class MasterSwitch(PunchClockEntity, _ConfigSwitch):
         self._set(False)
 
     def _set(self, enabled: bool) -> None:
+        # Switching from Home Assistant isn't recorded in the undo history: automations may
+        # do it, and undoing an edit must not fight them (see docs/semantics.md).
         self.data.store.async_mutate(
-            lambda c: (mutations.update_settings(c, {"enabled": enabled}), None)
+            lambda c: (mutations.update_settings(c, {"enabled": enabled}), None), record=False
         )
 
 
@@ -83,5 +85,5 @@ class TabEnabledSwitch(TabEntity, _ConfigSwitch):
 
     def _set(self, enabled: bool) -> None:
         self.data.store.async_mutate(
-            lambda c: mutations.update_tab(c, self.tab_id, {"enabled": enabled})
+            lambda c: mutations.update_tab(c, self.tab_id, {"enabled": enabled}), record=False
         )

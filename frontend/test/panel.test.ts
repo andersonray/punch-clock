@@ -1,7 +1,15 @@
 // Smoke test: mount the whole panel against a fake `hass` and drive the main flows.
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { Block, BlockUpdate, Config, HomeAssistant, Status } from "../src/types";
+import type {
+  Block,
+  BlockUpdate,
+  Config,
+  History,
+  HistoryEntry,
+  HomeAssistant,
+  Status,
+} from "../src/types";
 import type { PunchClockPanel } from "../src/panel/punch-clock-panel";
 import type { PcBlockEditor } from "../src/components/pc-block-editor";
 import type { PcConfirmDialog } from "../src/components/pc-confirm-dialog";
@@ -95,22 +103,62 @@ interface Fake {
   calls: Record<string, unknown>[];
 }
 
-/** A fake Home Assistant whose block commands change the config and push it, like the server. */
+/**
+ * A fake Home Assistant whose block and tab commands change the config and push it, like the
+ * server, and record each change in an undo history that `history/undo` and `redo` walk.
+ */
 function fakeHass(initial: Config, status: Status = makeStatus()): Fake {
   localStorage.clear();
   const calls: Record<string, unknown>[] = [];
   let config = initial;
   let push: ((message: unknown) => void) | null = null;
-  const commit = (blocks: Block[]) => {
-    config = { ...config, revision: config.revision + 1, blocks };
-    push?.({ kind: "config", config: structuredClone(config) });
+  let changes: { entry: HistoryEntry; before: Config; after: Config }[] = [];
+  let position = 0;
+  let nextEntry = 1;
+  const history = (): History => ({
+    undo: changes
+      .slice(0, position)
+      .reverse()
+      .map((c) => c.entry),
+    redo: changes.slice(position).map((c) => c.entry),
+  });
+  const pushConfig = () => push?.({ kind: "config", config: structuredClone(config) });
+  const pushHistory = () => push?.({ kind: "history", history: structuredClone(history()) });
+  const commit = (next: Partial<Config>, label: string, tabId: string | null = null) => {
+    const before = config;
+    config = { ...config, ...next, revision: config.revision + 1 };
+    pushConfig();
+    const entry = { id: `h_${nextEntry++}`, label, time: new Date().toISOString(), user: "Ray" };
+    changes = [
+      ...changes.slice(0, position),
+      { entry: { ...entry, tab_id: tabId }, before, after: config },
+    ];
+    position = changes.length;
+    pushHistory();
+  };
+  /** Restore a snapshot from the history, which then has `to` changes applied. */
+  const travel = (to: number, snapshot: Config) => {
+    config = { ...snapshot, revision: config.revision + 1 };
+    position = to;
+    pushConfig();
+    pushHistory();
   };
   const update = (updates: BlockUpdate[]) => {
-    const changes = new Map(updates.map((u) => [u.block_id, u.changes]));
-    commit(config.blocks.map((b) => ({ ...b, ...changes.get(b.id) })));
-    return config.blocks.filter((b) => changes.has(b.id));
+    const changed = new Map(updates.map((u) => [u.block_id, u.changes]));
+    const first = config.blocks.find((b) => changed.has(b.id))!;
+    commit(
+      { blocks: config.blocks.map((b) => ({ ...b, ...changed.get(b.id) })) },
+      `Changed block "${first.name}"`,
+      first.tab_id,
+    );
+    return config.blocks.filter((b) => changed.has(b.id));
   };
-  const remove = (ids: string[]) => commit(config.blocks.filter((b) => !ids.includes(b.id)));
+  const remove = (ids: string[]) => {
+    const gone = config.blocks.filter((b) => ids.includes(b.id));
+    const label =
+      gone.length === 1 ? `Deleted block "${gone[0]!.name}"` : `Deleted ${gone.length} blocks`;
+    commit({ blocks: config.blocks.filter((b) => !ids.includes(b.id)) }, label, gone[0]!.tab_id);
+  };
   const hass = {
     states: {
       "climate.house": {
@@ -153,7 +201,7 @@ function fakeHass(initial: Config, status: Status = makeStatus()): Fake {
         case "punch_clock/blocks/create": {
           const inputs = msg.blocks as Omit<Block, "id" | "seq">[];
           const blocks = inputs.map((b, i) => ({ ...b, id: `b_new${i}`, seq: 10 + i }));
-          commit([...config.blocks, ...blocks]);
+          commit({ blocks: [...config.blocks, ...blocks] }, "Added block", blocks[0]!.tab_id);
           return { blocks } as T;
         }
         case "punch_clock/blocks/update": {
@@ -176,14 +224,43 @@ function fakeHass(initial: Config, status: Status = makeStatus()): Fake {
             .filter((b) => b.tab_id === source.id)
             .map((b, i) => ({ ...b, id: `b_copy${i}`, tab_id: tab.id }));
           const at = config.tabs.indexOf(source) + 1;
-          config = {
-            ...config,
-            revision: config.revision + 1,
-            tabs: [...config.tabs.slice(0, at), tab, ...config.tabs.slice(at)],
-            blocks: [...config.blocks, ...blocks],
-          };
-          push?.({ kind: "config", config: structuredClone(config) });
+          commit(
+            {
+              tabs: [...config.tabs.slice(0, at), tab, ...config.tabs.slice(at)],
+              blocks: [...config.blocks, ...blocks],
+            },
+            `Added tab "${tab.name}"`,
+            tab.id,
+          );
           return { tab, blocks } as T;
+        }
+        case "punch_clock/tabs/delete": {
+          const tab = config.tabs.find((t) => t.id === msg.tab_id)!;
+          commit(
+            {
+              tabs: config.tabs.filter((t) => t.id !== tab.id),
+              blocks: config.blocks.filter((b) => b.tab_id !== tab.id),
+            },
+            `Deleted tab "${tab.name}"`,
+            tab.id,
+          );
+          return {} as T;
+        }
+        case "punch_clock/history/undo": {
+          if (!position) throw new Error("there's nothing to undo");
+          const id = msg.entry_id as string | undefined;
+          const from = id ? changes.findIndex((c) => c.entry.id === id) : position - 1;
+          const undone = changes.slice(from, position).reverse();
+          travel(from, changes[from]!.before);
+          return { undone: undone.map((c) => c.entry) } as T;
+        }
+        case "punch_clock/history/redo": {
+          if (position === changes.length) throw new Error("there's nothing to redo");
+          const id = msg.entry_id as string | undefined;
+          const last = id ? changes.findIndex((c) => c.entry.id === id) : position;
+          const redone = changes.slice(position, last + 1);
+          travel(last + 1, changes[last]!.after);
+          return { redone: redone.map((c) => c.entry) } as T;
         }
         default:
           return {} as T;
@@ -194,6 +271,7 @@ function fakeHass(initial: Config, status: Status = makeStatus()): Fake {
         push = callback as (message: unknown) => void;
         callback({ kind: "config", config: structuredClone(config) } as T);
         callback({ kind: "status", status } as T);
+        callback({ kind: "history", history: structuredClone(history()) } as T);
         return async () => {};
       },
     },
@@ -1703,5 +1781,165 @@ describe("notification settings", () => {
     const target = find<HTMLSelectElement>(".notify-target")!;
     expect(selectedValue(target)).toBe("mobile_app_old");
     expect(target.selectedOptions[0]!.textContent?.trim()).toBe("mobile_app_old (not found)");
+  });
+});
+
+describe("undo history", () => {
+  const toolbarButton = (name: string) =>
+    shadow(el).querySelector<HTMLButtonElement>(`.toolbar [aria-label="${name}"]`)!;
+  const toast = () => shadow(el).querySelector(".toast");
+  const toastAction = () => shadow(el).querySelector<HTMLButtonElement>(".toast-action")!;
+  const hasBlock = (name: string) => blocks().some((b) => b.textContent?.includes(name));
+  const deleteBlock = async (name: string) => {
+    await clickBlock(name);
+    shadow(editor()).querySelector<HTMLButtonElement>('[aria-label="Delete block"]')!.click();
+    await settle(el);
+    await confirmChoice("Delete");
+  };
+  const press = async (key: string, init: KeyboardEventInit = {}, target: EventTarget = window) => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, composed: true, ...init }),
+    );
+    await settle(el);
+  };
+  const confirmText = () => shadow(shadow(el).querySelector("pc-confirm-dialog")!).textContent;
+
+  it("undoes a deleted block from the toast, and redoes it", async () => {
+    await mount();
+    expect(toolbarButton("Undo").disabled).toBe(true);
+    expect(toolbarButton("Redo").disabled).toBe(true);
+
+    await deleteBlock("Target");
+    expect(hasBlock("Target")).toBe(false);
+    expect(toast()!.textContent).toContain('Deleted "Target".');
+    expect(toolbarButton("Undo").disabled).toBe(false);
+    expect(toolbarButton("Undo").title).toBe('Undo: Deleted block "Target" (Ctrl+Z)');
+
+    toastAction().click();
+    await settle(el);
+    expect(lastCall("history/undo")).toMatchObject({ entry_id: "h_1" });
+    expect(hasBlock("Target")).toBe(true);
+    expect(toast()!.textContent).toContain('Undid: Deleted block "Target"');
+    expect(toolbarButton("Undo").disabled).toBe(true);
+    expect(toolbarButton("Redo").title).toBe('Redo: Deleted block "Target" (Ctrl+Shift+Z)');
+
+    toastAction().click(); // Redo
+    await settle(el);
+    expect(lastCall("history/redo")).toMatchObject({ entry_id: "h_1" });
+    expect(hasBlock("Target")).toBe(false);
+    expect(toast()!.textContent).toContain('Redid: Deleted block "Target"');
+  });
+
+  it("undoes with Ctrl+Z and redoes with Ctrl+Shift+Z or Ctrl+Y, but not while typing", async () => {
+    await mount();
+    await deleteBlock("Target");
+    await press("z");
+    expect(hasBlock("Target")).toBe(true);
+    await press("Z", { shiftKey: true });
+    expect(hasBlock("Target")).toBe(false);
+    await press("z", { ctrlKey: false, metaKey: true });
+    expect(hasBlock("Target")).toBe(true);
+    await press("y");
+    expect(hasBlock("Target")).toBe(false);
+
+    await clickBlock("Morning");
+    const undos = () => fake.calls.filter((c) => c.type === "punch_clock/history/undo").length;
+    const count = undos();
+    await press("z", {}, shadow(editor()).querySelector(".name")!);
+    expect(undos()).toBe(count);
+  });
+
+  it("asks before undoing over unsaved changes in the editor", async () => {
+    await mount();
+    await deleteBlock("Target");
+    await clickBlock("Morning");
+    rename(editor()!, "Early");
+    await settle(el);
+    expect(editor()!.dirty).toBe(true);
+
+    toolbarButton("Undo").click();
+    await settle(el);
+    expect(confirmText()).toContain('The unsaved changes to "Early" are lost.');
+    await confirmChoice("Cancel");
+    expect(lastCall("history/undo")).toBeUndefined();
+    expect(editor()!.dirty).toBe(true);
+
+    toolbarButton("Undo").click();
+    await settle(el);
+    await confirmChoice("Discard and undo");
+    expect(lastCall("history/undo")).toMatchObject({ entry_id: "h_1" });
+    expect(editor()!.dirty).toBe(false);
+    expect(hasBlock("Target")).toBe(true);
+  });
+
+  it("lists the changes and undoes back to an older one, after asking", async () => {
+    await mount();
+    await deleteBlock("Target");
+    await deleteBlock("Night");
+    toolbarButton("History").click();
+    await settle(el);
+    const dialog = shadow(el).querySelector("pc-history-dialog")!;
+    const rows = () => [...shadow(dialog).querySelectorAll("li")];
+    const labels = () => rows().map((r) => r.querySelector(".label")!.textContent);
+    expect(labels()).toEqual(['Deleted block "Night"', 'Deleted block "Target"']);
+    expect(rows()[0]!.textContent).toContain("Ray");
+
+    rows()[1]!.querySelector("button")!.click();
+    await settle(el);
+    expect(confirmText()).toContain(
+      'This undoes the 2 most recent changes, back to: Deleted block "Target".',
+    );
+    await confirmChoice("Undo");
+    expect(lastCall("history/undo")).toMatchObject({ entry_id: "h_1" });
+    expect(hasBlock("Target") && hasBlock("Night")).toBe(true);
+    // Both are undone now, listed newest first, dimmed, with Redo.
+    expect(labels()).toEqual(['Deleted block "Night"', 'Deleted block "Target"']);
+    expect(rows().every((r) => r.classList.contains("undone"))).toBe(true);
+
+    rows()[1]!.querySelector("button")!.click(); // Redo just the older one
+    await settle(el);
+    expect(lastCall("history/redo")).toMatchObject({ entry_id: "h_1" });
+    expect(hasBlock("Target")).toBe(false);
+    expect(hasBlock("Night")).toBe(true);
+  });
+
+  it("shows the tab where a change was undone", async () => {
+    await mount();
+    await deleteBlock("Target");
+    shadow(el)
+      .querySelector("pc-tab-bar")!
+      .dispatchEvent(new CustomEvent("select-tab", { detail: { tabId: "t_2" } }));
+    await settle(el);
+    expect(el._activeTabId).toBe("t_2");
+    await press("z");
+    expect(el._activeTabId).toBe("t_1");
+    expect(hasBlock("Target")).toBe(true);
+  });
+
+  it("opens the history from the settings, as phones have no History button", async () => {
+    setViewport(400);
+    await mount();
+    expect(getComputedStyle(toolbarButton("History")).display).toBe("none");
+    toolbarButton("Settings").click();
+    await settle(el);
+    const settings = shadow(el).querySelector("pc-settings-dialog")!;
+    buttonNamed(settings, "History of changes").click();
+    await settle(el);
+    expect(el._settingsOpen).toBe(false);
+    expect(el._historyOpen).toBe(true);
+  });
+
+  it("offers Undo after deleting a tab", async () => {
+    await mount();
+    shadow(el)
+      .querySelector("pc-tab-bar")!
+      .dispatchEvent(new CustomEvent("tab-action", { detail: { tabId: "t_2", action: "delete" } }));
+    await settle(el);
+    await confirmChoice("Delete");
+    expect(toast()!.textContent).toContain('Deleted the "Vacation" tab.');
+    toastAction().click();
+    await settle(el);
+    expect(lastCall("history/undo")).toMatchObject({ entry_id: "h_1" });
+    expect(el._activeTabId).toBe("t_2");
   });
 });

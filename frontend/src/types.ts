@@ -133,6 +133,26 @@ export interface ExplainNode {
   items?: ExplainNode[];
 }
 
+/** One recorded change to the schedule, which can be undone (see docs/websocket-api.md). */
+export interface HistoryEntry {
+  id: string;
+  /** What the change did, such as `Deleted block "Morning"`. */
+  label: string;
+  /** When it was made, as an ISO 8601 timestamp. */
+  time: string;
+  /** The name of the Home Assistant user who made it. */
+  user: string | null;
+  /** The one tab the change touched, if it touched just one. */
+  tab_id: string | null;
+}
+
+export interface History {
+  /** The changes that can be undone, newest first. */
+  undo: HistoryEntry[];
+  /** The undone changes that can be redone, the next one first. */
+  redo: HistoryEntry[];
+}
+
 /** Payload for creating a block (the server assigns id and seq). */
 export type BlockInput = Omit<Block, "id" | "seq">;
 

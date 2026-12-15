@@ -73,6 +73,10 @@ only). Every decision is made there:
   `revision`. Changing `settings.temperature_unit` converts every stored temperature (`units.py`).
 - `resolver.py`: config + week minute + state lookup → tab/block activity and the desired value per
   `(entity_id, setting)` key. Generic service actions use synthetic `service:...` keys.
+- `history.py`: the undo history. Each entry keeps the tabs, blocks and settings one change
+  touched, before and after it. Undo and redo move them back field by field, so changes that
+  aren't recorded (the switch entities) survive. It also writes each entry's label
+  (`Deleted block "Morning"`) and follows entity renames.
 - `transitions.py`: which desired values to actually write, given `last_desired`, in `NORMAL`,
   `STARTUP` or `REENABLE` mode. Values are written only when they change, so manual changes are
   respected.
@@ -86,8 +90,10 @@ only). Every decision is made there:
 
 The HA layer wires that core to Home Assistant:
 
-- `store.py`: two `Store`s, the config and the runtime `last_desired`. `async_mutate(fn)` applies a
-  pure mutation, saves, and sends `SIGNAL_CONFIG_UPDATED`.
+- `store.py`: three `Store`s: the config, its undo history and the runtime `last_desired`.
+  `async_mutate(fn, user=...)` applies a pure mutation, records it in the history, saves, and
+  sends `SIGNAL_CONFIG_UPDATED` (and `SIGNAL_HISTORY_UPDATED`). The switch entities and entity
+  renames pass `record=False`. `async_undo`/`async_redo` move through the history.
 - `engine.py`: on the boundary timer, filtered and debounced state changes of condition entities,
   config changes, startup and a 15-minute safety tick, it resolves, plans the writes and calls
   services. Scheduled temperatures are converted from the schedule's unit to HA's unit right before
@@ -99,7 +105,8 @@ The HA layer wires that core to Home Assistant:
   its service calls (see "Activity view and events" in `docs/semantics.md`).
 - `websocket_api.py`: the `punch_clock/*` commands. They're registered once in `async_setup`,
   because commands can't be unregistered; each handler looks up the loaded entry and enforces the
-  `require_admin` option. `subscribe` pushes config and status snapshots.
+  `require_admin` option. Edits go through `_mutate`, which credits them to the user in the undo
+  history. `subscribe` pushes config, status and history snapshots.
 - `panel.py` serves the bundle as a static path (registered once per HA run) and registers the
   panel with a content hash in `module_url`. `switch.py` and `binary_sensor.py` provide the master
   switch plus per-tab entities, which are created and removed as tabs change (`entity.py`).

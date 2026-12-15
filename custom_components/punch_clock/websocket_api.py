@@ -16,11 +16,20 @@ from .const import (
     DEFAULT_REQUIRE_ADMIN,
     DOMAIN,
     SIGNAL_CONFIG_UPDATED,
+    SIGNAL_HISTORY_UPDATED,
     SIGNAL_STATUS_UPDATED,
 )
-from .logic import mutations
+from .logic import history, mutations
 from .logic.conditions import explain
-from .logic.model import ConfigError, dump_block, dump_config, dump_settings, dump_tab, parse_group
+from .logic.model import (
+    Config,
+    ConfigError,
+    dump_block,
+    dump_config,
+    dump_settings,
+    dump_tab,
+    parse_group,
+)
 from .logic.notifications import payload, sample_notification
 from .logic.transitions import Mode
 
@@ -60,6 +69,9 @@ def async_register(hass: HomeAssistant) -> None:
         ws_blocks_delete_many,
         ws_conditions_evaluate,
         ws_reapply,
+        ws_history_get,
+        ws_history_undo,
+        ws_history_redo,
         ws_notify_phones,
         ws_notify_test,
     ):
@@ -101,6 +113,15 @@ def _handler(func: Handler) -> websocket_api.WebSocketCommandHandler:
     return wrapper
 
 
+def _mutate[T](
+    connection: websocket_api.ActiveConnection,
+    data: PunchClockData,
+    mutation: Callable[[Config], tuple[Config, T]],
+) -> T:
+    """Apply an edit made through the API, recording it in the undo history as the user's."""
+    return data.store.async_mutate(mutation, user=connection.user.name)
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/info"})
 @_handler
 def ws_info(
@@ -138,7 +159,7 @@ def ws_subscribe(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    """Stream config and status snapshots. Both are sent right after subscribing."""
+    """Stream config, status and history snapshots. All are sent right after subscribing."""
     msg_id = msg["id"]
 
     @callback
@@ -153,9 +174,16 @@ def ws_subscribe(
             payload = {"kind": "status", "status": current.engine.status()}
             connection.send_message(websocket_api.event_message(msg_id, payload))
 
+    @callback
+    def send_history() -> None:
+        if (current := _loaded(hass)) is not None:
+            payload = {"kind": "history", "history": history.summary(current.store.history)}
+            connection.send_message(websocket_api.event_message(msg_id, payload))
+
     unsubs = [
         async_dispatcher_connect(hass, SIGNAL_CONFIG_UPDATED, send_config),
         async_dispatcher_connect(hass, SIGNAL_STATUS_UPDATED, send_status),
+        async_dispatcher_connect(hass, SIGNAL_HISTORY_UPDATED, send_history),
     ]
 
     @callback
@@ -167,6 +195,7 @@ def ws_subscribe(
     connection.send_result(msg_id)
     send_config()
     send_status()
+    send_history()
 
 
 @websocket_api.websocket_command(
@@ -182,7 +211,7 @@ def ws_settings_update(
     def mutate(config: Any) -> tuple[Any, None]:
         return mutations.update_settings(config, msg["changes"]), None
 
-    data.store.async_mutate(mutate)
+    _mutate(connection, data, mutate)
     connection.send_result(msg["id"], {"settings": dump_settings(data.store.config.settings)})
 
 
@@ -196,7 +225,7 @@ def ws_tabs_create(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    tab = data.store.async_mutate(lambda c: mutations.create_tab(c, msg["tab"]))
+    tab = _mutate(connection, data, lambda c: mutations.create_tab(c, msg["tab"]))
     connection.send_result(msg["id"], {"tab": dump_tab(tab)})
 
 
@@ -214,7 +243,9 @@ def ws_tabs_update(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    tab = data.store.async_mutate(lambda c: mutations.update_tab(c, msg["tab_id"], msg["changes"]))
+    tab = _mutate(
+        connection, data, lambda c: mutations.update_tab(c, msg["tab_id"], msg["changes"])
+    )
     connection.send_result(msg["id"], {"tab": dump_tab(tab)})
 
 
@@ -228,7 +259,7 @@ def ws_tabs_delete(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    data.store.async_mutate(lambda c: (mutations.delete_tab(c, msg["tab_id"]), None))
+    _mutate(connection, data, lambda c: (mutations.delete_tab(c, msg["tab_id"]), None))
     connection.send_result(msg["id"], {})
 
 
@@ -243,7 +274,7 @@ def ws_tabs_duplicate(
     data: PunchClockData,
 ) -> None:
     """Copy a tab and its blocks into a new tab, turned off, right after it."""
-    tab, blocks = data.store.async_mutate(lambda c: mutations.duplicate_tab(c, msg["tab_id"]))
+    tab, blocks = _mutate(connection, data, lambda c: mutations.duplicate_tab(c, msg["tab_id"]))
     connection.send_result(
         msg["id"], {"tab": dump_tab(tab), "blocks": [dump_block(b) for b in blocks]}
     )
@@ -259,7 +290,7 @@ def ws_tabs_reorder(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    data.store.async_mutate(lambda c: (mutations.reorder_tabs(c, msg["order"]), None))
+    _mutate(connection, data, lambda c: (mutations.reorder_tabs(c, msg["order"]), None))
     connection.send_result(msg["id"], {})
 
 
@@ -273,7 +304,7 @@ def ws_blocks_create(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    blocks = data.store.async_mutate(lambda c: mutations.create_blocks(c, msg["blocks"]))
+    blocks = _mutate(connection, data, lambda c: mutations.create_blocks(c, msg["blocks"]))
     connection.send_result(msg["id"], {"blocks": [dump_block(b) for b in blocks]})
 
 
@@ -291,8 +322,8 @@ def ws_blocks_update(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    block = data.store.async_mutate(
-        lambda c: mutations.update_block(c, msg["block_id"], msg["changes"])
+    block = _mutate(
+        connection, data, lambda c: mutations.update_block(c, msg["block_id"], msg["changes"])
     )
     connection.send_result(msg["id"], {"block": dump_block(block)})
 
@@ -314,7 +345,7 @@ def ws_blocks_update_many(
 ) -> None:
     """Update several blocks at once (all or nothing), e.g. every block of a group."""
     updates = [(u["block_id"], u["changes"]) for u in msg["updates"]]
-    blocks = data.store.async_mutate(lambda c: mutations.update_blocks(c, updates))
+    blocks = _mutate(connection, data, lambda c: mutations.update_blocks(c, updates))
     connection.send_result(msg["id"], {"blocks": [dump_block(b) for b in blocks]})
 
 
@@ -328,7 +359,7 @@ def ws_blocks_delete(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    data.store.async_mutate(lambda c: (mutations.delete_block(c, msg["block_id"]), None))
+    _mutate(connection, data, lambda c: (mutations.delete_block(c, msg["block_id"]), None))
     connection.send_result(msg["id"], {})
 
 
@@ -342,7 +373,7 @@ def ws_blocks_delete_many(
     msg: dict[str, Any],
     data: PunchClockData,
 ) -> None:
-    data.store.async_mutate(lambda c: (mutations.delete_blocks(c, msg["block_ids"]), None))
+    _mutate(connection, data, lambda c: (mutations.delete_blocks(c, msg["block_ids"]), None))
     connection.send_result(msg["id"], {})
 
 
@@ -372,6 +403,48 @@ def ws_reapply(
     """Write every desired value that the entity doesn't currently have."""
     data.engine.evaluate(Mode.REENABLE, "reapply")
     connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history/get"})
+@_handler
+def ws_history_get(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    data: PunchClockData,
+) -> None:
+    """The changes that can be undone and redone."""
+    connection.send_result(msg["id"], history.summary(data.store.history))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/history/undo", vol.Optional("entry_id"): str}
+)
+@_handler
+def ws_history_undo(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    data: PunchClockData,
+) -> None:
+    """Undo the latest change, or every change back to and including ``entry_id``."""
+    undone = data.store.async_undo(msg.get("entry_id"))
+    connection.send_result(msg["id"], {"undone": [history.entry_summary(e) for e in undone]})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/history/redo", vol.Optional("entry_id"): str}
+)
+@_handler
+def ws_history_redo(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    data: PunchClockData,
+) -> None:
+    """Redo the latest undone change, or every one up to and including ``entry_id``."""
+    redone = data.store.async_redo(msg.get("entry_id"))
+    connection.send_result(msg["id"], {"redone": [history.entry_summary(e) for e in redone]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/notify/phones"})
