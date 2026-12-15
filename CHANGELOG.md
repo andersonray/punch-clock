@@ -14,6 +14,14 @@
   kept across restarts.
 - `punch_clock/history/get`, `punch_clock/history/undo` and `punch_clock/history/redo`
   WebSocket commands, and a `history` event in `punch_clock/subscribe`.
+- Tools for AI assistants: with Home Assistant 2026.11 or later, its **Home Assistant** AI tool
+  set (served by its MCP server and used by its conversation agents) includes tools to read
+  Punch Clock's schedules, its status and its history of changes, to change the schedule, and
+  to undo, redo and reapply. The schedule reads as block groups with times such as
+  "Mon-Fri 06:30-08:00", and changes are made the same way. Each request is one change in
+  History, credited to the user "via AI". Only existing entities can be added, and the result
+  warns about values an entity doesn't offer, temperatures outside its range and new overlaps.
+  See docs/ai-tools.md.
 
 ## 1.1.0 (2026-12-08)
 

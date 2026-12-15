@@ -325,3 +325,12 @@ def test_summary_lists_undo_newest_first_and_redo_next_first() -> None:
     assert summary["redo"][0]["tab_id"] is None
     assert summary["undo"][0]["user"] == "Ray"
     assert summary["undo"][0]["time"] == TIME
+
+
+def test_given_label() -> None:
+    before = sample()
+    after = delete_tab(before, "t2")
+    entry = hist.new_entry(before, after, time=TIME, label="Cleared the Away tab")
+    assert entry is not None
+    assert entry.label == "Cleared the Away tab"
+    assert hist.new_entry(before, before, time=TIME, label="Nothing") is None

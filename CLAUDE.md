@@ -14,7 +14,8 @@ values. It's distributed through HACS as a release zip (`hacs.json` uses `zip_re
 The runtime rules are specified in `docs/semantics.md`: activity, tab priority, the same-tab
 tiebreak, defaults, transitions, DST and temperature units. That file is the contract for
 `logic/`, so keep the two in sync. `docs/settings-keys.md` and `docs/websocket-api.md` describe the
-per-domain setting keys and the panel's WebSocket API.
+per-domain setting keys and the panel's WebSocket API, and `docs/ai-tools.md` the tools for AI
+assistants.
 
 ## Commands
 
@@ -87,6 +88,11 @@ only). Every decision is made there:
   and week wrap, and DST-aware boundary instants.
 - `describe.py`: the plain-language Activity messages ("Punch Clock set heat, 21 °C (Morning
   warm-up)") and the `sources` data naming the block or tab default behind each value.
+- `assistant.py`: the schedule as AI assistants read and change it. Blocks are shown as the
+  panel's groups with readable times (`weektimes.py`: `"Mon-Fri 06:30-08:00"` and back), without
+  IDs. `apply_changes` applies a list of operations (`add_group`, `update_tab`, ...) in order,
+  all or nothing, with the pure mutations, and returns warnings (values an entity doesn't offer,
+  new overlaps).
 
 The HA layer wires that core to Home Assistant:
 
@@ -107,6 +113,12 @@ The HA layer wires that core to Home Assistant:
   because commands can't be unregistered; each handler looks up the loaded entry and enforces the
   `require_admin` option. Edits go through `_mutate`, which credits them to the user in the undo
   history. `subscribe` pushes config, status and history snapshots.
+- `llm.py`: the `punch_clock__*` tools for AI assistants, a platform of HA's `llm` integration.
+  They're only in the admin "Home Assistant" tool set (HA 2026.11 and later; earlier versions get
+  none). Each tool validates its own arguments (HA doesn't) and returns errors as
+  `ToolResult(error=True)`. An `edit_schedule` call is one `async_mutate`, so one undo entry,
+  credited to "*user* via AI". The tests call the tools through `homeassistant.components.llm`,
+  because the test harness is HA 2026.10.4, which has no admin tool set.
 - `panel.py` serves the bundle as a static path (registered once per HA run) and registers the
   panel with a content hash in `module_url`. `switch.py` and `binary_sensor.py` provide the master
   switch plus per-tab entities, which are created and removed as tabs change (`entity.py`).
@@ -144,7 +156,8 @@ sends `SIGNAL_STATUS_UPDATED` → subscribers get the status.
   drives real flows; extend it for UI behavior.
 
 Adding a per-domain setting means changing `actions.py` (validator, matcher, planner),
-`capabilities.ts`, `docs/settings-keys.md`, and the tests on both sides.
+`capabilities.ts`, `docs/settings-keys.md`, `SETTINGS_KEYS` in `llm.py` (and `OPTION_LISTS` in
+`assistant.py` for a value from a list the entity offers), and the tests on both sides.
 
 ## Conventions and constraints
 
