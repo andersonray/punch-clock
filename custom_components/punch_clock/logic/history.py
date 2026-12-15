@@ -126,12 +126,16 @@ def new_entry(
     time: str,
     user: str | None = None,
     name_of: NameOf | None = None,
+    label: str | None = None,
 ) -> Entry | None:
-    """The history entry for a change, or None if it changed nothing."""
+    """The history entry for a change, or None if it changed nothing.
+
+    Its label describes the change (``describe_change``) unless ``label`` is given.
+    """
     sides = diff(before, after)
     if sides is None:
         return None
-    label = describe_change(before, after, name_of)
+    label = label or describe_change(before, after, name_of)
     return Entry(new_id("h"), time, label, user, sides[0], sides[1])
 
 

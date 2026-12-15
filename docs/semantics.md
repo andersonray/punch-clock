@@ -269,7 +269,9 @@ Punch Clock records the changes made to the schedule so they can be undone and r
 - **What's recorded.** Each command of the WebSocket API that changes the schedule (everything
   the panel does, including turning a tab or scheduling on or off there) is one entry, with a
   plain-language label such as `Deleted block "Morning"`, the time and the user's name. A
-  command that changes nothing isn't recorded.
+  command that changes nothing isn't recorded. Each call of the AI assistants' edit tool is one
+  entry too, however many changes it makes, labelled with the assistant's description if it
+  gave one and credited to "*user* via AI" (see [ai-tools.md](ai-tools.md#undo)).
 - **What isn't.** Turning the master switch or a tab's switch on or off from Home Assistant
   (a dashboard, an automation, a voice assistant), so undo never fights an automation; and
   following an entity ID change (below).

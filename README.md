@@ -33,6 +33,9 @@ a calendar.
   Assistant's Activity view and in the entity's own Activity, with the block it came from.
 - **Failure notifications.** Optionally, a phone notification from the Home Assistant app when a
   scheduled value can't be set, naming the entity, the block and what went wrong.
+- **AI assistants.** With Home Assistant 2026.11 or later, an AI assistant connected through Home
+  Assistant's MCP server can read the schedules and change them. You can undo its changes like
+  any others.
 
 Punch Clock respects manual changes. It only writes a value when the scheduled value changes, so
 adjusting the thermostat by hand during a block sticks until the next scheduled change. The exact
@@ -189,6 +192,22 @@ settings. Turning Punch Clock's switches on or off from Home Assistant, such as 
 or on a dashboard, isn't recorded, and undoing an earlier change leaves those switches as they
 are. If the block editor has unsaved changes, undo asks before discarding them. The details are in
 [docs/semantics.md](docs/semantics.md#undo-history).
+
+### AI assistants
+
+With Home Assistant 2026.11 or later, AI assistants can read and change Punch Clock's schedules
+through Home Assistant's AI tools. To use them with an assistant such as Claude:
+
+1. Set up Home Assistant's **Model Context Protocol Server** integration with the **Home
+   Assistant** tool set, which needs an administrator, and connect the assistant to it.
+2. Restart the assistant after installing or updating Punch Clock, so it sees the new tools.
+3. Ask things like "What does Punch Clock set the bedroom to tonight?" or "Move the weekday
+   morning warm-up to 6:00."
+
+Each request that changes the schedule is one change in History, credited to you "via AI", so
+you can undo it in the panel or ask the assistant to undo it. The assistant can only use
+entities that exist, and it's warned about values an entity doesn't offer and blocks that
+overlap. The details are in [docs/ai-tools.md](docs/ai-tools.md).
 
 ### Settings
 

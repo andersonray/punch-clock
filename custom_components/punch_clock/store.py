@@ -111,11 +111,13 @@ class PunchClockStore:
         *,
         user: str | None = None,
         record: bool = True,
+        label: str | None = None,
     ) -> T:
         """Apply a pure mutation, save it, and notify listeners.
 
         The mutation raises ConfigError without side effects if the edit is invalid. With
-        ``record`` the change goes into the undo history, credited to ``user``.
+        ``record`` the change goes into the undo history, credited to ``user``, with
+        ``label`` or else a label that describes it.
         """
         before = self.config
         config, result = mutation(before)
@@ -126,6 +128,7 @@ class PunchClockStore:
                 time=dt_util.utcnow().isoformat(),
                 user=user,
                 name_of=self._entity_name,
+                label=label,
             )
             if record
             else None
