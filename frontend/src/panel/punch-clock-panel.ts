@@ -4,6 +4,8 @@ import type {
   Block,
   BlockInput,
   Config,
+  History,
+  HistoryEntry,
   HomeAssistant,
   Info,
   PanelInfo,
@@ -23,12 +25,22 @@ import {
 } from "../logic/model";
 import { MINUTES_PER_DAY, dayName, formatRange, nowIn, uses24h } from "../logic/time";
 import { themeTokens, controls } from "../styles";
-import { icon, mdiAlertCircleOutline, mdiCog, mdiMenu, mdiPlus } from "../icons";
+import {
+  icon,
+  mdiAlertCircleOutline,
+  mdiCog,
+  mdiHistory,
+  mdiMenu,
+  mdiPlus,
+  mdiRedo,
+  mdiUndo,
+} from "../icons";
 import type { TemperatureUnits } from "../logic/capabilities";
 import type { PcBlockEditor, BlockPreview } from "../components/pc-block-editor";
 import type { PcConfirmDialog } from "../components/pc-confirm-dialog";
 import type { CreateBlockDetail, ResizeBlockDetail } from "../components/pc-week-view";
 import type { TabMenuAction } from "../components/pc-tab-bar";
+import type { HistoryStep } from "../components/pc-history-dialog";
 import { HOUR_HEIGHTS, type LocalPrefs } from "../components/pc-settings-dialog";
 
 declare const __PC_VERSION__: string;
@@ -37,6 +49,19 @@ type BlockTimes = Pick<Block, "day" | "start" | "duration">;
 
 const sameTimes = (a: BlockTimes, b: BlockTimes): boolean =>
   a.day === b.day && a.start === b.start && a.duration === b.duration;
+
+/** A button in the toast, such as Undo after deleting something. */
+interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** True if a key press is meant for a text field (or another control that edits text). */
+function typingIn(e: Event): boolean {
+  const target = e.composedPath()[0];
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+}
 
 const PREFS_KEY = "punch-clock:prefs";
 const DEFAULT_PREFS: LocalPrefs = { hourHeight: 48, initialHour: -1, editorWidth: 460 };
@@ -83,6 +108,8 @@ export class PunchClockPanel extends LitElement {
     _tabDialog: { state: true },
     _settingsOpen: { state: true },
     _toast: { state: true },
+    _history: { state: true },
+    _historyOpen: { state: true },
     _loadError: { state: true },
     _prefs: { state: true },
     _preview: { state: true },
@@ -104,7 +131,10 @@ export class PunchClockPanel extends LitElement {
   declare _duplicateSource: Block | null;
   declare _tabDialog: { tab: Tab | null } | null;
   declare _settingsOpen: boolean;
-  declare _toast: string;
+  declare _toast: { message: string; action: ToastAction | null } | null;
+  /** The changes that can be undone and redone, from the subscription. */
+  declare _history: History | null;
+  declare _historyOpen: boolean;
   declare _loadError: string;
   declare _prefs: LocalPrefs;
   /** Unsaved name, color and times of the group being edited, shown in the calendar right away. */
@@ -144,7 +174,9 @@ export class PunchClockPanel extends LitElement {
     this._duplicateSource = null;
     this._tabDialog = null;
     this._settingsOpen = false;
-    this._toast = "";
+    this._toast = null;
+    this._history = null;
+    this._historyOpen = false;
     this._loadError = "";
     this._prefs = loadPrefs();
     this._preview = null;
@@ -194,6 +226,10 @@ export class PunchClockPanel extends LitElement {
   private onPush(event: PushEvent): void {
     if (event.kind === "status") {
       this._status = event.status;
+      return;
+    }
+    if (event.kind === "history") {
+      this._history = event.history;
       return;
     }
     const config = event.config;
@@ -368,10 +404,16 @@ export class PunchClockPanel extends LitElement {
     this.savePrefs({ ...this._prefs, editorWidth: this.clampEditorWidth(next) });
   }
 
-  private toast(message: string): void {
-    this._toast = message;
+  private toast(message: string, action: ToastAction | null = null): void {
+    this._toast = { message, action };
     window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => (this._toast = ""), 5000);
+    this.toastTimer = window.setTimeout(() => (this._toast = null), action ? 8000 : 5000);
+  }
+
+  /** The toast's Undo button for the change just saved (the newest one in the history). */
+  private undoLatest(): ToastAction | null {
+    const entry = this._history?.undo[0];
+    return entry ? { label: "Undo", run: () => void this.undo(entry.id) } : null;
   }
 
   private async run<T>(work: () => Promise<T>): Promise<T | undefined> {
@@ -403,14 +445,127 @@ export class PunchClockPanel extends LitElement {
     return choice === "discard";
   }
 
+  /** A dialog is open, so keys are meant for it. */
+  private get dialogOpen(): boolean {
+    return (
+      !!this._tabDialog ||
+      this._settingsOpen ||
+      this._historyOpen ||
+      !!this._duplicateSource ||
+      !!this.renderRoot.querySelector("pc-confirm-dialog")?._options
+    );
+  }
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (this._tabDialog || this._settingsOpen || this._duplicateSource) return;
+    if (e.defaultPrevented) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      this.onHistoryKey(e);
+      return;
+    }
+    if (e.key !== "Escape" || this.dialogOpen) return;
     if (this._picking) {
       this._picking = false;
       e.preventDefault();
     }
   };
+
+  /** Ctrl+Z undoes; Ctrl+Shift+Z and Ctrl+Y redo (Cmd on a Mac). Text fields keep their own. */
+  private onHistoryKey(e: KeyboardEvent): void {
+    const key = e.key.toLowerCase();
+    if ((key !== "z" && key !== "y") || this.dialogOpen || this._picking || typingIn(e)) return;
+    e.preventDefault();
+    void (key === "y" || e.shiftKey ? this.redo() : this.undo());
+  }
+
+  // --- Undo history --------------------------------------------------------------
+
+  /** Undo the latest change, or every change back to and including `entryId`. */
+  private async undo(entryId?: string): Promise<void> {
+    const list = this._history?.undo ?? [];
+    const index = entryId ? list.findIndex((e) => e.id === entryId) : 0;
+    const entry = list[index];
+    if (!entry || !(await this.okToChangeHistory("undo", entry, index + 1))) return;
+    const result = await this.run(() => this.api.undo(entry.id));
+    if (!result) return;
+    // Undone newest first: redoing up to the first one redoes them all.
+    const [newest] = result.undone;
+    this.afterHistoryChange("Undid", result.undone, {
+      label: "Redo",
+      run: () => void this.redo(newest?.id),
+    });
+  }
+
+  /** Redo the next undone change, or every one up to and including `entryId`. */
+  private async redo(entryId?: string): Promise<void> {
+    const list = this._history?.redo ?? [];
+    const index = entryId ? list.findIndex((e) => e.id === entryId) : 0;
+    const entry = list[index];
+    if (!entry || !(await this.okToChangeHistory("redo", entry, index + 1))) return;
+    const result = await this.run(() => this.api.redo(entry.id));
+    if (!result) return;
+    // Redone oldest first: undoing back to the first one undoes them all.
+    const [oldest] = result.redone;
+    this.afterHistoryChange("Redid", result.redone, {
+      label: "Undo",
+      run: () => void this.undo(oldest?.id),
+    });
+  }
+
+  /**
+   * Ask before undoing or redoing several changes at once, or when the block editor has
+   * unsaved changes, which are discarded (they aren't in the history yet).
+   */
+  private async okToChangeHistory(
+    kind: "undo" | "redo",
+    entry: HistoryEntry,
+    count: number,
+  ): Promise<boolean> {
+    const editor = this.editor;
+    const dirty = editor?.dirty ?? false;
+    if (!dirty && count === 1) return true;
+    const verb = kind === "undo" ? "Undo" : "Redo";
+    const text = [
+      count === 1
+        ? `${verb}: ${entry.label}.`
+        : kind === "undo"
+          ? `This undoes the ${count} most recent changes, back to: ${entry.label}.`
+          : `This redoes ${count} undone changes, up to: ${entry.label}.`,
+    ];
+    if (dirty && editor) {
+      text.push(
+        `The unsaved changes to "${blockLabel(editor._draft, this.hass.states)}" are lost.`,
+      );
+    }
+    const ok = await this.confirmDialog.ask({
+      heading: count === 1 ? `${verb} this change?` : `${verb} ${count} changes?`,
+      text: text.join(" "),
+      confirmText: dirty ? `Discard and ${kind}` : verb,
+      destructive: dirty,
+    });
+    if (ok && dirty) {
+      editor?.discard();
+      this._preview = null;
+    }
+    return ok;
+  }
+
+  /** Say what was undone or redone, and show the tab it happened in. */
+  private afterHistoryChange(done: string, entries: HistoryEntry[], action: ToastAction): void {
+    const [first] = entries;
+    if (!first) return;
+    const tabId = entries.every((e) => e.tab_id === first.tab_id) ? first.tab_id : null;
+    if (tabId && tabId !== this._activeTabId && this._config?.tabs.some((t) => t.id === tabId)) {
+      this._activeTabId = tabId;
+      this._selectedId = null;
+      this._preview = null;
+    }
+    if (this._historyOpen) return;
+    const s = entries.length === 1 ? "" : "s";
+    this.toast(
+      entries.length === 1 ? `${done}: ${first.label}` : `${done} ${entries.length} change${s}.`,
+      action,
+    );
+  }
 
   // --- Blocks ------------------------------------------------------------------
 
@@ -516,7 +671,7 @@ export class PunchClockPanel extends LitElement {
         heading: "Delete block?",
         text:
           `"${label}" is a group of ${group.length} blocks. Delete just the one on ${when}, ` +
-          `or all ${group.length}? This can't be undone.`,
+          `or all ${group.length}?`,
         choices: [
           { value: "one", label: "Just this one", kind: "danger" },
           { value: "all", label: `All ${group.length}`, kind: "danger" },
@@ -527,7 +682,7 @@ export class PunchClockPanel extends LitElement {
     } else {
       const ok = await this.confirmDialog.ask({
         heading: "Delete block?",
-        text: `Delete "${label}"? This can't be undone.`,
+        text: `Delete "${label}"?`,
         confirmText: "Delete",
         destructive: true,
       });
@@ -542,8 +697,13 @@ export class PunchClockPanel extends LitElement {
     } else {
       this._selectedId = null;
     }
-    await this.run(() =>
+    const deleted = await this.run(() =>
       ids.length === 1 ? this.api.deleteBlock(ids[0]!) : this.api.deleteBlocks(ids),
+    );
+    if (deleted === undefined) return;
+    this.toast(
+      ids.length === 1 ? `Deleted "${label}".` : `Deleted ${ids.length} blocks.`,
+      this.undoLatest(),
     );
   }
 
@@ -564,9 +724,7 @@ export class PunchClockPanel extends LitElement {
     const time = `${dayName(when.day, this.language, "long")} ${formatRange(when.start, when.duration, this.use24h)}`;
     const ok = await this.confirmDialog.ask({
       heading: "Delete block?",
-      text:
-        `Delete the "${label}" block on ${time}? The rest of the group stays. ` +
-        "This can't be undone.",
+      text: `Delete the "${label}" block on ${time}? The rest of the group stays.`,
       confirmText: "Delete",
       destructive: true,
     });
@@ -576,7 +734,8 @@ export class PunchClockPanel extends LitElement {
       const saved = editor._whens.find((w) => config.blocks.some((b) => b.id === w.id));
       this._selectedId = saved?.id ?? null;
     }
-    await this.run(() => this.api.deleteBlock(blockId));
+    if ((await this.run(() => this.api.deleteBlock(blockId))) === undefined) return;
+    this.toast(`Deleted the "${label}" block on ${time}.`, this.undoLatest());
   }
 
   private async splitBlock(blockId: string): Promise<void> {
@@ -650,11 +809,12 @@ export class PunchClockPanel extends LitElement {
         const count = config.blocks.filter((b) => b.tab_id === tabId).length;
         const ok = await this.confirmDialog.ask({
           heading: "Delete tab?",
-          text: `Delete "${tab.name}" and its ${count} block(s)? This can't be undone.`,
+          text: `Delete "${tab.name}" and its ${count} block(s)?`,
           confirmText: "Delete",
           destructive: true,
         });
-        if (ok) await this.run(() => this.api.deleteTab(tabId));
+        if (!ok || (await this.run(() => this.api.deleteTab(tabId))) === undefined) return;
+        this.toast(`Deleted the "${tab.name}" tab.`, this.undoLatest());
         break;
       }
     }
@@ -698,6 +858,59 @@ export class PunchClockPanel extends LitElement {
     return nothing;
   }
 
+  private renderHistoryButtons() {
+    const undo = this._history?.undo[0];
+    const redo = this._history?.redo[0];
+    return html`<button
+        class="icon-btn"
+        aria-label="Undo"
+        title=${undo ? `Undo: ${undo.label} (Ctrl+Z)` : "Nothing to undo"}
+        ?disabled=${!undo}
+        @click=${() => void this.undo()}
+      >
+        ${icon(mdiUndo)}
+      </button>
+      <button
+        class="icon-btn hide-narrow"
+        aria-label="Redo"
+        title=${redo ? `Redo: ${redo.label} (Ctrl+Shift+Z)` : "Nothing to redo"}
+        ?disabled=${!redo}
+        @click=${() => void this.redo()}
+      >
+        ${icon(mdiRedo)}
+      </button>
+      <button
+        class="icon-btn hide-narrow"
+        aria-label="History"
+        title="History of changes"
+        @click=${() => (this._historyOpen = true)}
+      >
+        ${icon(mdiHistory)}
+      </button>`;
+  }
+
+  private renderToast() {
+    const toast = this._toast;
+    if (!toast) return nothing;
+    const { action } = toast;
+    return html`<div class="toast" role="status">
+      <span>${toast.message}</span>
+      ${
+        action
+          ? html`<button
+              class="toast-action"
+              @click=${() => {
+                this._toast = null;
+                action.run();
+              }}
+            >
+              ${action.label}
+            </button>`
+          : nothing
+      }
+    </div>`;
+  }
+
   protected override render() {
     if (!this.hass) return nothing;
     const config = this._config;
@@ -718,6 +931,7 @@ export class PunchClockPanel extends LitElement {
             : nothing
         }
         <div class="title">Punch Clock</div>
+        ${config ? this.renderHistoryButtons() : nothing}
         ${
           config
             ? html`<button class="btn on-header" @click=${() => void this.addBlockNow()}>
@@ -773,7 +987,7 @@ export class PunchClockPanel extends LitElement {
           : nothing
       }
       ${config ? this.renderMain(config, selected) : this._loadError ? nothing : html`<div class="loading">Loading…</div>`}
-      ${this._toast ? html`<div class="toast" role="status">${this._toast}</div>` : nothing}
+      ${this.renderToast()}
       <pc-confirm-dialog></pc-confirm-dialog>
     `;
   }
@@ -913,8 +1127,21 @@ export class PunchClockPanel extends LitElement {
           if ((await this.run(() => this.api.reapply())) !== undefined)
             this.toast("Applied the schedule.");
         }}
+        @show-history=${() => {
+          this._settingsOpen = false;
+          this._historyOpen = true;
+        }}
         @closed=${() => (this._settingsOpen = false)}
       ></pc-settings-dialog>
+      <pc-history-dialog
+        .open=${this._historyOpen}
+        .history=${this._history}
+        .language=${this.language}
+        .use24h=${this.use24h}
+        @undo=${(e: CustomEvent<HistoryStep>) => void this.undo(e.detail.entryId)}
+        @redo=${(e: CustomEvent<HistoryStep>) => void this.redo(e.detail.entryId)}
+        @closed=${() => (this._historyOpen = false)}
+      ></pc-history-dialog>
     `;
   }
 
@@ -942,9 +1169,18 @@ export class PunchClockPanel extends LitElement {
       }
       .title {
         flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: 1.25em;
         font-weight: 400;
         padding-left: 4px;
+      }
+      .toolbar .icon-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+        pointer-events: none;
       }
       .btn.on-header {
         border-color: color-mix(in srgb, currentColor 40%, transparent);
@@ -1065,12 +1301,32 @@ export class PunchClockPanel extends LitElement {
         bottom: calc(24px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-50%);
         z-index: 20;
+        /* Centered with left: 50%, which would otherwise shrink it to half the screen. */
+        width: max-content;
         max-width: min(560px, calc(100vw - 32px));
         padding: 12px 18px;
         border-radius: var(--pc-radius-sm);
         background: #323232;
         color: #fff;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+      .toast-action {
+        flex: none;
+        margin: -6px -8px -6px 0;
+        padding: 6px 8px;
+        border: none;
+        border-radius: var(--pc-radius-sm);
+        background: transparent;
+        color: #8ab4f8;
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .toast-action:hover {
+        background: rgba(255, 255, 255, 0.08);
       }
       @media (max-width: 960px) {
         .splitter {
@@ -1097,6 +1353,13 @@ export class PunchClockPanel extends LitElement {
       @media (max-width: 600px) {
         .hide-narrow {
           display: none;
+        }
+        /* Room for the title next to the buttons on a phone. */
+        .toolbar {
+          gap: 2px;
+        }
+        .btn.on-header {
+          padding: 0 9px;
         }
       }
     `,

@@ -15,8 +15,6 @@ from homeassistant.loader import async_get_integration
 from . import websocket_api
 from .const import DOMAIN
 from .engine import PunchClockEngine
-from .logic import mutations
-from .logic.refs import entity_references, rename_entity
 from .panel import async_register_panel, async_unregister_panel
 from .store import PunchClockStore
 
@@ -87,10 +85,8 @@ def _on_entity_renamed(
     if data.get("action") != "update" or "old_entity_id" not in data:
         return
     old, new = data["old_entity_id"], data["entity_id"]
-    if old not in entity_references(store.config):
-        return
-    _LOGGER.info("Updating Punch Clock references from %s to %s", old, new)
-    store.async_mutate(lambda c: (mutations.bump(rename_entity(c, old, new)), None))
+    if store.async_rename_entity(old, new):
+        _LOGGER.info("Updated Punch Clock references from %s to %s", old, new)
 
 
 @callback

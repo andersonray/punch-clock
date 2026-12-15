@@ -7,6 +7,8 @@ import type {
   Config,
   ExplainNode,
   Group,
+  History,
+  HistoryEntry,
   HomeAssistant,
   Info,
   NotifyPhone,
@@ -16,7 +18,10 @@ import type {
   Tab,
 } from "./types";
 
-export type PushEvent = { kind: "config"; config: Config } | { kind: "status"; status: Status };
+export type PushEvent =
+  | { kind: "config"; config: Config }
+  | { kind: "status"; status: Status }
+  | { kind: "history"; history: History };
 
 export class PunchClockApi {
   constructor(private readonly hassRef: () => HomeAssistant) {}
@@ -29,7 +34,7 @@ export class PunchClockApi {
     return this.call("info");
   }
 
-  /** Streams config and status snapshots; resubscribes automatically after reconnects. */
+  /** Streams config, status and history snapshots; resubscribes after reconnects. */
   subscribe(callback: (event: PushEvent) => void): Promise<() => Promise<void>> {
     return this.hassRef().connection.subscribeMessage<PushEvent>(callback, {
       type: "punch_clock/subscribe",
@@ -88,6 +93,20 @@ export class PunchClockApi {
 
   reapply(): Promise<void> {
     return this.call("reapply");
+  }
+
+  history(): Promise<History> {
+    return this.call("history/get");
+  }
+
+  /** Undo the latest change, or every change back to and including `entryId`. */
+  undo(entryId?: string): Promise<{ undone: HistoryEntry[] }> {
+    return this.call("history/undo", entryId ? { entry_id: entryId } : {});
+  }
+
+  /** Redo the latest undone change, or every one up to and including `entryId`. */
+  redo(entryId?: string): Promise<{ redone: HistoryEntry[] }> {
+    return this.call("history/redo", entryId ? { entry_id: entryId } : {});
   }
 
   /** The phones with the Home Assistant app that failure notifications can go to. */

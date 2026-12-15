@@ -110,3 +110,37 @@ async def setup_integration(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
+
+
+class Client:
+    """Small wrapper: send a command, return the result or raise with the error."""
+
+    def __init__(self, ws: Any) -> None:
+        self.ws = ws
+        self.events: list[dict[str, Any]] = []
+
+    async def call(self, type_: str, **payload: Any) -> Any:
+        """Send a command and return its result; pushed events are collected in `events`."""
+        await self.ws.send_json_auto_id({"type": f"punch_clock/{type_}", **payload})
+        msg = await self.ws.receive_json()
+        while msg["type"] == "event":
+            self.events.append(msg["event"])
+            msg = await self.ws.receive_json()
+        if not msg["success"]:
+            raise CommandError(msg["error"]["code"], msg["error"]["message"])
+        return msg["result"]
+
+
+class CommandError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+async def receive_events(client: Client, count: int) -> list[dict[str, Any]]:
+    while len(client.events) < count:
+        msg = await client.ws.receive_json()
+        assert msg["type"] == "event"
+        client.events.append(msg["event"])
+    events, client.events = client.events[:count], client.events[count:]
+    return events

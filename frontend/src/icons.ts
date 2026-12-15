@@ -18,12 +18,15 @@ export {
   mdiFilterOff,
   mdiFilterVariant,
   mdiFlash,
+  mdiHistory,
   mdiKeyboardOutline,
   mdiMenu,
   mdiMenuDown,
   mdiPlus,
+  mdiRedo,
   mdiRefresh,
   mdiTimerSandEmpty,
+  mdiUndo,
 } from "@mdi/js";
 
 export function icon(path: string, size = 20): TemplateResult {

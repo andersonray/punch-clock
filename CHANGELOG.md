@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Undo and history: **Undo** and **Redo** in the toolbar (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) take
+  back or redo an edit made in the panel, and each delete shows a message with an Undo button.
+  **History** (in Settings on a phone) lists the recent changes with who made them and when;
+  clicking one undoes everything back to it, or redoes up to it. Undo puts back only what that
+  change touched, so later changes elsewhere are kept, and it refuses a change it can't put back
+  (a block whose tab has since been deleted). Turning the master switch or a tab's switch on or
+  off from Home Assistant isn't recorded, so automations aren't undone. The last 50 changes are
+  kept across restarts.
+- `punch_clock/history/get`, `punch_clock/history/undo` and `punch_clock/history/redo`
+  WebSocket commands, and a `history` event in `punch_clock/subscribe`.
+
 ## 1.1.0 (2026-12-08)
 
 ### Added

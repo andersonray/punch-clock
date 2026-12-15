@@ -11,6 +11,7 @@ import { PcDialog } from "./components/pc-dialog";
 import { PcDuplicateDialog } from "./components/pc-duplicate-dialog";
 import { PcEntityFilter } from "./components/pc-entity-filter";
 import { PcEntityPicker } from "./components/pc-entity-picker";
+import { PcHistoryDialog } from "./components/pc-history-dialog";
 import { PcSettingsDialog } from "./components/pc-settings-dialog";
 import { PcTabBar } from "./components/pc-tab-bar";
 import { PcTabDialog } from "./components/pc-tab-dialog";
@@ -34,6 +35,7 @@ const elements: [string, CustomElementConstructor][] = [
   ["pc-duplicate-dialog", PcDuplicateDialog],
   ["pc-tab-dialog", PcTabDialog],
   ["pc-settings-dialog", PcSettingsDialog],
+  ["pc-history-dialog", PcHistoryDialog],
   ["punch-clock-panel", PunchClockPanel],
 ];
 
@@ -53,5 +55,6 @@ declare global {
     "pc-entity-picker": PcEntityPicker;
     "pc-tab-dialog": PcTabDialog;
     "pc-entity-filter": PcEntityFilter;
+    "pc-history-dialog": PcHistoryDialog;
   }
 }

@@ -17,10 +17,12 @@ DATA_WS_REGISTERED: Final = f"{DOMAIN}_ws_registered"
 
 STORAGE_KEY_CONFIG: Final = f"{DOMAIN}.config"
 STORAGE_KEY_RUNTIME: Final = f"{DOMAIN}.runtime"
+STORAGE_KEY_HISTORY: Final = f"{DOMAIN}.history"
 STORAGE_VERSION: Final = 1
 STORAGE_MINOR_VERSION: Final = 1
 CONFIG_SAVE_DELAY: Final = 0.5
 RUNTIME_SAVE_DELAY: Final = 10
+HISTORY_SAVE_DELAY: Final = 2
 
 CONF_SIDEBAR_TITLE: Final = "sidebar_title"
 CONF_SIDEBAR_ICON: Final = "sidebar_icon"
@@ -32,6 +34,7 @@ MASTER_SWITCH_SUFFIX: Final = "master"
 
 SIGNAL_CONFIG_UPDATED: Final = f"{DOMAIN}_config_updated"
 SIGNAL_STATUS_UPDATED: Final = f"{DOMAIN}_status_updated"
+SIGNAL_HISTORY_UPDATED: Final = f"{DOMAIN}_history_updated"
 EVENT_APPLIED: Final = f"{DOMAIN}_applied"
 EVENT_PROBLEM: Final = f"{DOMAIN}_problem"
 # The logbook's event for an Activity entry (homeassistant.components.logbook.async_log_entry
